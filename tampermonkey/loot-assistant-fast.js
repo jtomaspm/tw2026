@@ -13,6 +13,7 @@
 
 const CONFIG = {
     backend_url: "http://localhost:5080",
+    debug: false,
     ignored_villages: new Set([
         //"517|543",
         //"528|544",
@@ -21,15 +22,22 @@ const CONFIG = {
         //"515|546",
     ]),
   //NAME                    | MM | SS | MS
-    time_between_attacks_ms : 20 * 60 * 1000,
+    time_between_attacks_ms : 30 * 60 * 1000,
     attack_timeout_ms       :           250,
-    village_swap_timeout_ms :      15 * 1000,
+    village_swap_timeout_ms :      60 * 1000,
     page_swap_timeout_ms    :       2 * 1000,
 };
 
+function debug_log(message, ...args) {
+    if (CONFIG.debug === true) {
+        console.log(`[Loot Assistant Fast] ${message}`, ...args);
+    }
+}
+
 function change_village() {
-    $('.arrowRight').click();
-    $('.groupRight').click();
+    //$('.arrowRight').click();
+    //$('.groupRight').click();
+    location.reload();
 }
 
 function current_village() {
@@ -214,8 +222,19 @@ async function set_current_village(village) {
 async function main(params) {
     const source_village = current_village();
 
+    debug_log("Started", {
+        url: location.href,
+        source_village,
+        light_cavalry: lc_count(),
+    });
+
+    if (!source_village) {
+        throw new Error("Could not read current village coordinate from #menu_row2.");
+    }
+
     // Skip ignored villages
     if (source_village && CONFIG.ignored_villages.has(source_village)) {
+        debug_log("Skipping ignored village", source_village);
         await new Promise(resolve => setTimeout(resolve, CONFIG.village_swap_timeout_ms));
         change_village();
         return;
@@ -241,6 +260,13 @@ async function main(params) {
     await set_current_village(source_village);
 
     const pl = plunder_list();
+    debug_log("Scanning", {
+        source_village,
+        page,
+        light_cavalry: lc_count(),
+        report_count: pl.length,
+    });
+
     const timings_url = new URL("/attack/timings", CONFIG.backend_url);
     timings_url.searchParams.set("source", source_village);
     for (const target of pl) {
@@ -257,9 +283,11 @@ async function main(params) {
     }
 
     const timings = JSON.parse(timings_response.responseText);
+    let light_cavalry_remaining = lc_count();
+    let sent = 0;
 
     for (const target of pl) {
-        if(lc_count() <= 0) break;
+        if (light_cavalry_remaining <= 0) break;
         const elapsed_ms = timings[target.village];
         if (elapsed_ms != null && elapsed_ms <= CONFIG.time_between_attacks_ms) {
             continue;
@@ -267,10 +295,20 @@ async function main(params) {
 
         await new Promise(resolve => setTimeout(resolve, CONFIG.attack_timeout_ms));
         await register_attack(source_village, target);
+        debug_log("Sending template A to", target.village);
         target.send_a();
+        sent++;
+        // Template A currently sends one light cavalry. Reserve it immediately,
+        // since the page's available-unit count may update asynchronously.
+        light_cavalry_remaining--;
     }
 
-    if (lc_count() <= 0) {
+    debug_log("Scan complete", {
+        sent,
+        light_cavalry_remaining,
+    });
+
+    if (light_cavalry_remaining <= 0 || lc_count() <= 0) {
         await new Promise(resolve => setTimeout(resolve, CONFIG.village_swap_timeout_ms));
         change_village();
     } else {
@@ -279,4 +317,9 @@ async function main(params) {
     }
 }
 
-await main();
+debug_log("Script loaded", location.href);
+main().catch(error => {
+    if (CONFIG.debug === true) {
+        console.error("[Loot Assistant Fast] Stopped with an error:", error);
+    }
+});
